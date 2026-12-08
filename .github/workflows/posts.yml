@@ -1,0 +1,54 @@
+name: Market posts
+
+on:
+  schedule:
+    # Times are UTC. IST = UTC + 5:30. Runs start early and the script waits
+    # for the exact post time, so GitHub's queue delays don't make posts late.
+    - cron: "37 2 * * 1-5"    # 8:07 AM IST  -> pre-market, posts 8:30 AM
+    - cron: "7 10 * * 1-5"    # 3:37 PM IST  -> post-market, posts 4:00 PM
+    - cron: "47 13 * * 1-5"   # 7:17 PM IST  -> FII/DII, posts 7:30 PM (retries to 8:00 PM)
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: premarket, postmarket or fiidii
+        required: true
+        default: premarket
+      force:
+        description: Ignore weekend and holiday checks
+        default: "false"
+      dry_run:
+        description: Only print the post, send nothing
+        default: "true"
+
+concurrency:
+  group: posts-${{ github.event.schedule || inputs.slot }}
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Pick slot
+        id: slot
+        run: |
+          case "${{ github.event.schedule }}" in
+            "37 2 * * 1-5")  echo "name=premarket"  >> "$GITHUB_OUTPUT" ;;
+            "7 10 * * 1-5")  echo "name=postmarket" >> "$GITHUB_OUTPUT" ;;
+            "47 13 * * 1-5") echo "name=fiidii"     >> "$GITHUB_OUTPUT" ;;
+            *)               echo "name=${{ inputs.slot }}" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - name: Run
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          CHANNEL: ${{ vars.CHANNEL || '@mrmultibagger' }}
+          AUTO_POST: ${{ vars.AUTO_POST || 'false' }}
+          FORCE_RUN: ${{ inputs.force || 'false' }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+        run: python bot.py "${{ steps.slot.outputs.name }}"

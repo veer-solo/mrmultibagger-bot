@@ -345,7 +345,7 @@ def _top_movers(kind):
         return []
     # prefer the all-securities bucket, else any bucket with a data list
     bucket = None
-    for key in ("allSec", "NIFTY", "FOSec", "SECGTR20", "SECLWR20"):
+    for key in ("NIFTY", "FOSec", "allSec", "SECGTR20", "SECLWR20"):
         b = data.get(key)
         if isinstance(b, dict) and isinstance(b.get("data"), list) and b["data"]:
             bucket = b["data"]

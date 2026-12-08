@@ -337,6 +337,39 @@ SECTOR_NAMES = {"NIFTY FIN SERVICE": "Financials", "NIFTY HEALTHCARE INDEX": "He
                 "NIFTY OIL & GAS": "Oil & Gas", "NIFTY IT": "IT", "NIFTY FMCG": "FMCG"}
 
 
+def _top_movers(kind):
+    """kind: 'gainers' or 'loosers'. Returns [(symbol, pChange), ...] sorted by
+    magnitude, pulled from NSE's live-analysis-variations across all securities."""
+    data = nse.get("live-analysis-variations?index=" + kind)
+    if not data:
+        return []
+    # prefer the all-securities bucket, else any bucket with a data list
+    bucket = None
+    for key in ("allSec", "NIFTY", "FOSec", "SECGTR20", "SECLWR20"):
+        b = data.get(key)
+        if isinstance(b, dict) and isinstance(b.get("data"), list) and b["data"]:
+            bucket = b["data"]
+            break
+    if bucket is None:
+        for v in data.values():
+            if isinstance(v, dict) and isinstance(v.get("data"), list) and v["data"]:
+                bucket = v["data"]
+                break
+    if not bucket:
+        return []
+    out = []
+    for r in bucket:
+        if not isinstance(r, dict):
+            continue
+        sym = r.get("symbol") or r.get("symbol_name")
+        p = r.get("perChange", r.get("pChange", r.get("netPrice")))
+        pv = _num(p)
+        if sym and pv is not None:
+            out.append((sym, pv))
+    out.sort(key=lambda x: x[1], reverse=(kind == "gainers"))
+    return out
+
+
 def build_postmarket():
     L = [date_line("Market Close"), ""]
     missing = []
@@ -367,20 +400,24 @@ def build_postmarket():
     if vix:
         L.append(f"India VIX At {inr(vix['last'])} ({pct(vix['percentChange'])}).")
 
-    stocks = nse.get("equity-stockIndices?index=NIFTY 50")
-    if stocks and stocks.get("data"):
-        rows = [s for s in stocks["data"] if s.get("symbol") != "NIFTY 50"]
-        rows.sort(key=lambda s: s.get("pChange", 0), reverse=True)
-        L.append("Top Gainers: " + ", ".join(
-            f"{s['symbol']} {pct(s['pChange'])}" for s in rows[:3]) + ".")
-        L.append("Top Losers: " + ", ".join(
-            f"{s['symbol']} {pct(s['pChange'])}" for s in rows[-3:][::-1]) + ".")
-        adv = stocks.get("advance", {})
-        if adv:
-            L.append(f"Breadth Within Nifty 50: {adv.get('advances')} Advances, "
-                     f"{adv.get('declines')} Declines.")
-    else:
-        missing.append("Top gainers/losers")
+    g = _top_movers("gainers")
+    lo = _top_movers("loosers")  # NSE spells it this way
+    if g:
+        L.append("Top Gainers: " + ", ".join(f"{s} {pct(c)}" for s, c in g[:3]) + ".")
+    if lo:
+        L.append("Top Losers: " + ", ".join(f"{s} {pct(c)}" for s, c in lo[:3]) + ".")
+    if not g and not lo:
+        # fall back to Nifty 50 constituents
+        stocks = nse.get("equity-stockIndices?index=NIFTY 50")
+        if stocks and stocks.get("data"):
+            rows = [s for s in stocks["data"] if s.get("symbol") != "NIFTY 50"]
+            rows.sort(key=lambda s: s.get("pChange", 0), reverse=True)
+            L.append("Top Gainers: " + ", ".join(
+                f"{s['symbol']} {pct(s['pChange'])}" for s in rows[:3]) + ".")
+            L.append("Top Losers: " + ", ".join(
+                f"{s['symbol']} {pct(s['pChange'])}" for s in rows[-3:][::-1]) + ".")
+        else:
+            missing.append("Top gainers/losers")
 
     secs = [(SECTOR_NAMES.get(s, s.replace("NIFTY ", "").title()), idx[s]["percentChange"])
             for s in SECTORS if s in idx]

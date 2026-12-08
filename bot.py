@@ -213,15 +213,44 @@ def is_trading_day(d):
     return True
 
 
-def gift_nifty():
-    data = nse.get("NextApi/apiClient?functionName=getGiftNifty")
+def _num(x):
     try:
-        g = data["data"]["giftNifty"] if "data" in data else data["giftNifty"]
-        last = float(str(g["LASTPRICE"]).replace(",", ""))
-        chg = float(str(g.get("PERCHANGE", g.get("PERCENTCHANGE", 0))).replace(",", ""))
-        return last, chg
-    except (TypeError, KeyError, ValueError):
+        return float(str(x).replace(",", "").replace("%", "").strip())
+    except (TypeError, ValueError):
         return None
+
+
+def _scan_gift(obj):
+    """Walk a JSON blob and pull the first last-price + percent-change pair."""
+    stack = [obj]
+    while stack:
+        o = stack.pop()
+        if isinstance(o, dict):
+            keys = {k.lower(): k for k in o}
+            last = next((keys[k] for k in ("lastprice", "last", "ltp") if k in keys), None)
+            chg = next((keys[k] for k in ("perchange", "percentchange", "pchange",
+                                          "pchg", "change_percent") if k in keys), None)
+            if last and chg:
+                lv, cv = _num(o[last]), _num(o[chg])
+                if lv and cv is not None and 15000 < lv < 60000:
+                    return lv, cv
+            stack.extend(o.values())
+        elif isinstance(o, list):
+            stack.extend(o)
+    return None
+
+
+def gift_nifty():
+    for path in ("NextApi/apiClient?functionName=getGiftNiftyData",
+                 "NextApi/apiClient?functionName=getGiftNifty",
+                 "liveEquity-derivatives?index=gift_nifty",
+                 "giftnifty"):
+        data = nse.get(path, tries=1)
+        if data:
+            hit = _scan_gift(data)
+            if hit:
+                return hit
+    return None
 
 
 def headlines(n=4):
@@ -338,7 +367,7 @@ def build_postmarket():
     if vix:
         L.append(f"India VIX At {inr(vix['last'])} ({pct(vix['percentChange'])}).")
 
-    stocks = nse.get("equity-stockIndices?index=NIFTY%2050")
+    stocks = nse.get("equity-stockIndices?index=NIFTY 50")
     if stocks and stocks.get("data"):
         rows = [s for s in stocks["data"] if s.get("symbol") != "NIFTY 50"]
         rows.sort(key=lambda s: s.get("pChange", 0), reverse=True)

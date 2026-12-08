@@ -121,15 +121,34 @@ SIGNOFFS = [
     "Steady Hands, Clear Levels, Measured Risk.",
 ]
 
-# FII/DII post emojis. Swap these for the set Veer sends (5-6 emojis); the post
-# uses: title, headline when both buy, when both sell, when mixed, closing line.
+# The ONLY emojis allowed in any post (Veer's approved set, 2026-12-08):
+# ❗😤💪🤝💸🧘🚀📈🧑‍💻🤌🤙🤯🥂🤵  -- do not use any emoji outside this set.
 EMO = {
-    "title": "\U0001F4CA",   # 📊
-    "up": "\U0001F4C8",      # 📈
-    "down": "\U0001F4C9",    # 📉
-    "mixed": "⚖️",  # ⚖️
-    "close": "❗",       # ❗
+    "up": "📈",          # positive
+    "strong_up": "🚀",   # strongly positive
+    "cheers": "🥂",      # standout green day
+    "down": "😤",        # negative / under pressure
+    "strong_down": "🤯",  # sharply negative
+    "mixed": "🧘",       # flat / mixed / stay composed
+    "together": "🤝",    # both sides aligned
+    "strength": "💪",    # conviction
+    "money": "💸",       # flows
+    "tech": "🧑‍💻",       # pre-market desk
+    "persona": "🤵",     # Mr. Multibagger
+    "close": "❗",       # closing line
 }
+
+
+def sentiment_emoji(p):
+    if p >= 1.0:
+        return EMO["strong_up"]
+    if p > 0.05:
+        return EMO["up"]
+    if p <= -1.0:
+        return EMO["strong_down"]
+    if p < -0.05:
+        return EMO["down"]
+    return EMO["mixed"]
 
 # Closing lines for the FII/DII post, rotated daily (no risk talk, never repeat
 # the same one two days running).
@@ -325,58 +344,243 @@ def headlines(n=4):
 
 # ---------------------------------------------------------------- posts
 
+# ---------------------------------------------------------------- posts helpers
+
+NUM_WORDS = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven",
+             "Eight", "Nine", "Ten"]
+
+
+def num_word(n):
+    return NUM_WORDS[n] if 0 <= n <= 10 else str(n)
+
+
+ORDINAL_WORDS = ["Zeroth", "First", "Second", "Third", "Fourth", "Fifth", "Sixth",
+                 "Seventh", "Eighth", "Ninth", "Tenth"]
+
+
+def ordinal_word(n):
+    return ORDINAL_WORDS[n] if 0 <= n <= 10 else ordinal(n)
+
+
+def art(word):
+    return "An" if word[:1].upper() in "AEIO" or word[:2] == "Ei" else "A"
+
+
+def pick_two(pool, d):
+    i = d.timetuple().tm_yday % len(pool)
+    j = (i + 1 + (d.day % (len(pool) - 1))) % len(pool)
+    if j == i:
+        j = (i + 1) % len(pool)
+    return pool[i], pool[j]
+
+
+def nifty_trend(rows):
+    """(direction, streak) for the run ending at the latest close."""
+    closes = [r[4] for r in rows]
+    if len(closes) < 2:
+        return None, 0
+    up = closes[-1] >= closes[-2]
+    n = 0
+    for i in range(len(closes) - 1, 0, -1):
+        if (closes[i] >= closes[i - 1]) == up:
+            n += 1
+        else:
+            break
+    return ("up" if up else "down"), n
+
+
+def nifty_levels(c):
+    base = int(c // 100 * 100)
+    return {"s1": base, "s2": base - 100, "s3": base - 50,
+            "r1": base + 200, "r2": base + 300}
+
+
+def next_weekday_name(d):
+    nxt = d + dt.timedelta(days=1)
+    while nxt.weekday() >= 5:
+        nxt += dt.timedelta(days=1)
+    return nxt.strftime("%A")
+
+
+def fetch_fiidii_latest():
+    """Latest FII and DII cash net (cr), any date: (fii, dii, date) or None."""
+    data = nse.get("fiidiiTradeReact")
+    if not data:
+        return None
+    fii = dii = day = None
+    for r in data:
+        cat = r.get("category", "").upper()
+        try:
+            net = float(str(r["netValue"]).replace(",", ""))
+            dd = dt.datetime.strptime(r["date"], "%d-%b-%Y").date()
+        except (KeyError, ValueError):
+            continue
+        if "FII" in cat or "FPI" in cat:
+            fii, day = net, dd
+        elif "DII" in cat:
+            dii, day = net, dd
+    if fii is None or dii is None:
+        return None
+    return fii, dii, day
+
+
+# Full names for the common large caps, for "Stocks In Focus". Unmapped
+# symbols just show the symbol.
+STOCK_NAMES = {
+    "RELIANCE": "RELIANCE INDUSTRIES", "TCS": "TATA CONSULTANCY SERVICES",
+    "HDFCBANK": "HDFC BANK", "ICICIBANK": "ICICI BANK", "INFY": "INFOSYS",
+    "HINDUNILVR": "HINDUSTAN UNILEVER", "ITC": "ITC", "SBIN": "STATE BANK OF INDIA",
+    "BHARTIARTL": "BHARTI AIRTEL", "KOTAKBANK": "KOTAK MAHINDRA BANK",
+    "LT": "LARSEN & TOUBRO", "AXISBANK": "AXIS BANK", "HCLTECH": "HCL TECHNOLOGIES",
+    "BAJFINANCE": "BAJAJ FINANCE", "MARUTI": "MARUTI SUZUKI", "ASIANPAINT": "ASIAN PAINTS",
+    "SUNPHARMA": "SUN PHARMACEUTICAL", "TITAN": "TITAN COMPANY",
+    "ULTRACEMCO": "ULTRATECH CEMENT", "WIPRO": "WIPRO", "NESTLEIND": "NESTLE INDIA",
+    "ONGC": "OIL & NATURAL GAS CORP", "NTPC": "NTPC", "POWERGRID": "POWER GRID CORP",
+    "TATAMOTORS": "TATA MOTORS", "TATASTEEL": "TATA STEEL", "JSWSTEEL": "JSW STEEL",
+    "HINDALCO": "HINDALCO INDUSTRIES", "COALINDIA": "COAL INDIA",
+    "BAJAJFINSV": "BAJAJ FINSERV", "TECHM": "TECH MAHINDRA",
+    "ADANIENT": "ADANI ENTERPRISES", "ADANIPORTS": "ADANI PORTS",
+    "GRASIM": "GRASIM INDUSTRIES", "CIPLA": "CIPLA", "DRREDDY": "DR REDDY'S LABORATORIES",
+    "EICHERMOT": "EICHER MOTORS", "BRITANNIA": "BRITANNIA INDUSTRIES",
+    "DIVISLAB": "DIVI'S LABORATORIES", "HEROMOTOCO": "HERO MOTOCORP",
+    "BPCL": "BHARAT PETROLEUM", "SHRIRAMFIN": "SHRIRAM FINANCE",
+    "APOLLOHOSP": "APOLLO HOSPITALS", "TATACONSUM": "TATA CONSUMER PRODUCTS",
+    "BAJAJ-AUTO": "BAJAJ AUTO", "SBILIFE": "SBI LIFE INSURANCE",
+    "HDFCLIFE": "HDFC LIFE INSURANCE", "INDUSINDBK": "INDUSIND BANK",
+    "M&M": "MAHINDRA & MAHINDRA", "JIOFIN": "JIO FINANCIAL SERVICES", "TRENT": "TRENT",
+}
+
+
+def stock_label(sym):
+    name = STOCK_NAMES.get(sym)
+    return f"{name} ({sym})" if name else sym
+
+
+PRE_CLOSERS = [
+    "Let The Levels Guide Your Entries, Not The Opening Tick",
+    "Plan The Trade First, Then Trade The Plan",
+    "Patience In The First Hour Often Pays The Most",
+    "Respect The Levels And Size Your Positions Well",
+    "Let Price Confirm The Move Before You Commit",
+    "Stay Nimble, The First Move Is Rarely The Final One",
+    "Protect Your Capital Before You Chase The Returns",
+    "Discipline At The Open Sets The Tone For The Day",
+    "Trade What You See, Not What You Feel",
+]
+
+POST_CLOSERS = [
+    "A Day Well Traded Is A Day Well Planned",
+    "Review The Session, Then Rest The Mind",
+    "Let The Winners Run And Keep The Losers Small",
+    "Consistency Beats Intensity Over A Full Year",
+    "The Close Is Done, Tomorrow Is A Fresh Setup",
+    "Protect Your Capital, The Opportunities Keep Coming",
+    "Journal Today, Sharpen Tomorrow",
+    "Process Over Profit, Every Single Session",
+]
+
+
 def build_premarket():
-    L = [date_line("Pre-Market Brief"), ""]
+    d = now()
     missing = []
+    L = ["#MultibaggerMarketPulse #PreMarket",
+         f"{EMO['tech']} Pre-Market Update, {ordinal(d.day)} {d.strftime('%B')} {d.year}"]
+
+    rows, _ = yahoo("^NSEI", "20d")
+    prev_c = rows[-1][4] if rows else None
+    prev_wd = rows[-1][0].strftime("%A") if rows else "The Previous Session"
+    direction, streak = nifty_trend(rows) if rows else (None, 0)
+
     g = gift_nifty()
-    if g:
-        L.append(f"GIFT Nifty Stands At {inr(g[0])} ({pct(g[1])}).")
+    if g and prev_c:
+        gap = g[0] - prev_c
+        band = prev_c * 0.0015
+        bias = "Positive" if gap > band else "Negative" if gap < -band else "Flat"
+    elif g:
+        bias = "Positive" if g[1] > 0.1 else "Negative" if g[1] < -0.1 else "Flat"
+    else:
+        bias = "Flat"
+    start_word = {"Positive": "Positive", "Negative": "Soft", "Flat": "Flat"}[bias]
+    head = f"Markets Look Set For A {start_word} Start"
+    if direction and streak >= 2:
+        head += f", After {num_word(streak)} Days Of {'Buying' if direction == 'up' else 'Selling'}"
+    head_emo = sentiment_emoji(g[1]) if g else EMO["mixed"]
+    L.append(f"{head} {head_emo}")
+
+    L.append("GIFT Nifty,")
+    if g and prev_c is not None:
+        rel = "Above" if g[0] > prev_c else "Below" if g[0] < prev_c else "Near"
+        opn = "Positive" if g[0] > prev_c else "Negative" if g[0] < prev_c else "Flat"
+        L.append(f"Trading Around {inr(round(g[0]), 0)}, {rel} {prev_wd}'s Nifty Close, "
+                 f"Pointing To A {opn} Opening.")
     else:
         missing.append("GIFT Nifty")
 
-    us = [("^GSPC", "S&P 500"), ("^IXIC", "Nasdaq"), ("^DJI", "Dow Jones")]
-    asia = [("^N225", "Nikkei"), ("^HSI", "Hang Seng"), ("^KS11", "Kospi")]
-    for label, group in (("Wall Street Overnight", us), ("Asia This Morning", asia)):
-        parts = []
-        for sym, name in group:
-            v = last_change(sym)
-            if v:
-                parts.append(f"{name} {pct(v[1])}")
-        if parts:
-            L.append(f"{label}: {', '.join(parts)}.")
-        else:
-            missing.append(label)
-
-    other = []
-    for sym, name, d in (("BZ=F", "Brent Crude $", 2), ("INR=X", "USD/INR ", 2),
-                         ("GC=F", "Gold $", 0)):
-        v = last_change(sym)
-        if v:
-            other.append(f"{name}{inr(v[0], d)} ({pct(v[1])})")
-    if other:
-        L.append("Commodities And Currency: " + ", ".join(other) + ".")
-
-    rows, _ = yahoo("^NSEI", "10d")
-    if rows:
-        _, _, h, l, c = rows[-1]
-        p = (h + l + c) / 3
-        r1, s1 = 2 * p - l, 2 * p - h
-        r2, s2 = p + (h - l), p - (h - l)
-        L.append(f"Nifty Closed Previously At {inr(c)}.")
-        L.append(f"Key Levels For Nifty: Support {inr(round(s1 / 5) * 5, 0)} And "
-                 f"{inr(round(s2 / 5) * 5, 0)}, Resistance {inr(round(r1 / 5) * 5, 0)} "
-                 f"And {inr(round(r2 / 5) * 5, 0)}.")
+    L.append("Previous Close,")
+    sx = last_change("^BSESN")
+    if sx:
+        L.append(f"Sensex Closed At {inr(sx[0])}, {'Up' if sx[1] >= 0 else 'Down'} {abs(sx[1]):.2f}%.")
     else:
-        missing.append("Nifty key levels")
-
-    news = headlines()
-    if news:
-        L.append("Stocks And Themes In Focus:")
-        L += [f"• {h.rstrip('.')}." for h in news]
+        missing.append("Sensex close")
+    if rows and len(rows) >= 2:
+        c, p = rows[-1][4], rows[-2][4]
+        ch = (c - p) / p * 100
+        L.append(f"Nifty Closed At {inr(round(c), 0)}, {'Up' if ch >= 0 else 'Down'} {abs(ch):.2f}%.")
     else:
-        missing.append("Stocks in news")
+        missing.append("Nifty close")
 
-    L += [random.choice(SIGNOFFS), DISCLAIMER, "#MultibaggerPreMarket"]
+    L.append("Global Cues,")
+    dow, sp, nq = last_change("^DJI"), last_change("^GSPC"), last_change("^IXIC")
+    if dow and sp and nq:
+        vb = lambda x: "Rose" if x >= 0 else "Fell"
+        L.append(f"On Wall Street, The Dow {vb(dow[1])} {abs(dow[1]):.2f}%, The S&P 500 "
+                 f"{vb(sp[1])} {abs(sp[1]):.2f}%, And The Nasdaq {vb(nq[1])} {abs(nq[1]):.2f}%.")
+    else:
+        missing.append("Wall Street")
+    asia = [("^N225", "Nikkei"), ("^HSI", "Hang Seng"), ("^KS11", "Kospi"),
+            ("000001.SS", "Shanghai")]
+    avs = [(nm, last_change(sym)) for sym, nm in asia]
+    ups = [nm for nm, v in avs if v and v[1] >= 0]
+    downs = [nm for nm, v in avs if v and v[1] < 0]
+    if ups and not downs:
+        L.append("Asian Markets Are Higher This Morning.")
+    elif downs and not ups:
+        L.append("Asian Markets Are Lower This Morning.")
+    elif len(ups) > len(downs) and len(downs) == 1:
+        L.append(f"Asian Markets Are Mostly Higher This Morning, With {downs[0]} The Exception.")
+    elif len(downs) > len(ups) and len(ups) == 1:
+        L.append(f"Asian Markets Are Mostly Lower This Morning, With {ups[0]} The Exception.")
+    elif len(ups) > len(downs):
+        L.append("Asian Markets Are Mostly Higher This Morning.")
+    elif len(downs) > len(ups):
+        L.append("Asian Markets Are Mostly Lower This Morning.")
+    elif ups or downs:
+        L.append("Asian Markets Are Mixed This Morning.")
+    br = last_change("BZ=F")
+    if br:
+        L.append(f"Brent Crude Is Around ${br[0]:.0f} Per Barrel.")
+
+    L.append("Institutional Flows,")
+    fl = fetch_fiidii_latest()
+    if fl:
+        fii, dii, fd = fl
+        L.append(f"FIIs Net {'Bought' if fii >= 0 else 'Sold'} ₹{inr(round(abs(fii)), 0)} Cr "
+                 f"On {fd.strftime('%A')}, And DIIs Net {'Bought' if dii >= 0 else 'Sold'} "
+                 f"₹{inr(round(abs(dii)), 0)} Cr.")
+    else:
+        missing.append("FII/DII flows")
+
+    L.append("Key Levels To Watch,")
+    if prev_c:
+        lv = nifty_levels(prev_c)
+        L.append(f"Support, Around {inr(lv['s1'], 0)}, Then {inr(lv['s2'], 0)} To {inr(lv['s3'], 0)}.")
+        L.append(f"Resistance, Around {inr(lv['r1'], 0)}, Then {inr(lv['r2'], 0)}.")
+    else:
+        missing.append("levels")
+
+    c1, c2 = pick_two(PRE_CLOSERS, d)
+    L.append(f"{c1} {EMO['strength']}")
+    L.append(f"{c2} {EMO['close']}")
     return finish(L), missing
 
 
@@ -386,16 +590,20 @@ SECTORS = ["NIFTY BANK", "NIFTY IT", "NIFTY AUTO", "NIFTY PHARMA", "NIFTY FMCG",
            "NIFTY OIL & GAS", "NIFTY HEALTHCARE INDEX"]
 SECTOR_NAMES = {"NIFTY FIN SERVICE": "Financials", "NIFTY HEALTHCARE INDEX": "Healthcare",
                 "NIFTY CONSUMER DURABLES": "Consumer Durables", "NIFTY PSU BANK": "PSU Bank",
-                "NIFTY OIL & GAS": "Oil & Gas", "NIFTY IT": "IT", "NIFTY FMCG": "FMCG"}
+                "NIFTY OIL & GAS": "Oil & Gas", "NIFTY IT": "IT", "NIFTY FMCG": "FMCG",
+                "NIFTY METAL": "Metals"}
 
 
-def _top_movers(kind):
-    """kind: 'gainers' or 'loosers'. Returns [(symbol, pChange), ...] sorted by
-    magnitude, pulled from NSE's live-analysis-variations across all securities."""
+def sec_name(s):
+    return SECTOR_NAMES.get(s, s.replace("NIFTY ", "").title())
+
+
+def _movers(kind):
+    """kind: 'gainers' or 'loosers'. Returns [(symbol, pChange), ...] from the
+    Nifty 50 bucket of NSE live-analysis-variations, sorted by magnitude."""
     data = nse.get("live-analysis-variations?index=" + kind)
     if not data:
         return []
-    # prefer the all-securities bucket, else any bucket with a data list
     bucket = None
     for key in ("NIFTY", "FOSec", "allSec", "SECGTR20", "SECLWR20"):
         b = data.get(key)
@@ -414,73 +622,161 @@ def _top_movers(kind):
         if not isinstance(r, dict):
             continue
         sym = r.get("symbol") or r.get("symbol_name")
-        p = r.get("perChange", r.get("pChange", r.get("netPrice")))
-        pv = _num(p)
+        pv = _num(r.get("perChange", r.get("pChange", r.get("netPrice"))))
         if sym and pv is not None:
             out.append((sym, pv))
     out.sort(key=lambda x: x[1], reverse=(kind == "gainers"))
     return out
 
 
+# kept for backward compatibility
+def _top_movers(kind):
+    return _movers(kind)
+
+
 def build_postmarket():
-    L = [date_line("Market Close"), ""]
+    d = now()
     missing = []
     idx = {}
     data = nse.get("allIndices")
     if data:
-        for d in data.get("data", []):
-            idx[d.get("index")] = d
+        for row in data.get("data", []):
+            idx[row.get("index")] = row
+
     nifty = idx.get("NIFTY 50")
-    if nifty:
-        L.append(f"Nifty 50 Closed At {inr(nifty['last'])}, {signed(nifty['variation'])} "
-                 f"Points ({pct(nifty['percentChange'])}).")
-    else:
-        v = last_change("^NSEI")
-        if v:
-            L.append(f"Nifty 50 Closed At {inr(v[0])} ({pct(v[1])}).")
-        else:
-            missing.append("Nifty close")
-    v = last_change("^BSESN")
-    if v:
-        L.append(f"Sensex Closed At {inr(v[0])} ({pct(v[1])}).")
-    else:
-        missing.append("Sensex close")
-    bank = idx.get("NIFTY BANK")
-    if bank:
-        L.append(f"Bank Nifty Settled At {inr(bank['last'])} ({pct(bank['percentChange'])}).")
+    rows, _ = yahoo("^NSEI", "20d")
+    direction, streak = nifty_trend(rows) if rows else (None, 0)
+    nf_up = (nifty["percentChange"] >= 0) if nifty else (direction == "up")
+
+    secs = [(sec_name(s), idx[s]["percentChange"]) for s in SECTORS if s in idx]
+    secs.sort(key=lambda x: x[1], reverse=True)
     vix = idx.get("INDIA VIX")
-    if vix:
-        L.append(f"India VIX At {inr(vix['last'])} ({pct(vix['percentChange'])}).")
 
-    g = _top_movers("gainers")
-    lo = _top_movers("loosers")  # NSE spells it this way
-    if g:
-        L.append("Top Gainers: " + ", ".join(f"{s} {pct(c)}" for s, c in g[:3]) + ".")
-    if lo:
-        L.append("Top Losers: " + ", ".join(f"{s} {pct(c)}" for s, c in lo[:3]) + ".")
-    if not g and not lo:
-        # fall back to Nifty 50 constituents
-        stocks = nse.get("equity-stockIndices?index=NIFTY 50")
-        if stocks and stocks.get("data"):
-            rows = [s for s in stocks["data"] if s.get("symbol") != "NIFTY 50"]
-            rows.sort(key=lambda s: s.get("pChange", 0), reverse=True)
-            L.append("Top Gainers: " + ", ".join(
-                f"{s['symbol']} {pct(s['pChange'])}" for s in rows[:3]) + ".")
-            L.append("Top Losers: " + ", ".join(
-                f"{s['symbol']} {pct(s['pChange'])}" for s in rows[-3:][::-1]) + ".")
-        else:
-            missing.append("Top gainers/losers")
-
-    secs = [(SECTOR_NAMES.get(s, s.replace("NIFTY ", "").title()), idx[s]["percentChange"])
-            for s in SECTORS if s in idx]
+    # headline
+    rng = None
+    if nifty and nifty.get("high") and nifty.get("low") and nifty.get("previousClose"):
+        rng = (nifty["high"] - nifty["low"]) / nifty["previousClose"] * 100
+    session = "Volatile" if (rng and rng > 1.1) else (
+        "Rangebound" if nifty and abs(nifty["percentChange"]) < 0.25 else "Steady")
+    lead = ""
     if secs:
-        secs.sort(key=lambda x: x[1], reverse=True)
-        L.append("Sector Leaders: " + ", ".join(f"{n} {pct(c)}" for n, c in secs[:3]) + ".")
-        L.append("Sector Laggards: " + ", ".join(f"{n} {pct(c)}" for n, c in secs[-3:][::-1]) + ".")
+        lead = f", Led By {secs[0][0]} And {secs[1][0]}" if nf_up else \
+               f", Dragged By {secs[-1][0]} And {secs[-2][0]}"
+    held = "But Buyers Held On" if nf_up else "And Sellers Stayed In Control"
+    pm_emo = sentiment_emoji(nifty["percentChange"]) if nifty else (
+        EMO["up"] if nf_up else EMO["down"])
+    L = ["#MultibaggerMarketPulse #PostMarket",
+         f"{EMO['up']} Post-Market Recap, {ordinal(d.day)} {d.strftime('%B')} {d.year}",
+         f"A {session} Session, {held}{lead} {pm_emo}"]
+
+    # index closes with points
+    if nifty:
+        L.append(f"Sensex Closed At {{sx}}, {{sxd}}.")  # placeholder replaced below
+    sx = last_change("^BSESN")
+    sx_rows, _ = yahoo("^BSESN", "10d")
+    if sx and sx_rows and len(sx_rows) >= 2:
+        pts = sx_rows[-1][4] - sx_rows[-2][4]
+        L[-1] = (f"Sensex Closed At {inr(sx[0])}, {'Up' if pts >= 0 else 'Down'} "
+                 f"{inr(abs(pts))} Points Or {abs(sx[1]):.2f}%.")
+    elif sx:
+        L[-1] = f"Sensex Closed At {inr(sx[0])}, {'Up' if sx[1] >= 0 else 'Down'} {abs(sx[1]):.2f}%."
+    else:
+        L.pop() if L[-1].startswith("Sensex Closed At {") else None
+        missing.append("Sensex close")
+    if nifty:
+        L.append(f"Nifty Closed At {inr(nifty['last'])}, {'Up' if nifty['variation'] >= 0 else 'Down'} "
+                 f"{inr(abs(nifty['variation']))} Points Or {abs(nifty['percentChange']):.2f}%.")
+    else:
+        missing.append("Nifty close")
+
+    # streak narrative
+    if direction == "up" and streak >= 2:
+        ow = ordinal_word(streak)
+        L.append(f"Both Indices Extended Gains To {art(ow)} {ow} Straight Session.")
+    elif direction == "down" and streak >= 2:
+        ow = ordinal_word(streak)
+        L.append(f"Both Indices Extended Losses To {art(ow)} {ow} Straight Session.")
+    elif nf_up:
+        L.append("Both Indices Closed Higher, Recovering From The Previous Session.")
+    else:
+        L.append("Both Indices Closed Lower After A Soft Session.")
+
+    # what moved the market (data-driven)
+    L.append("What Moved The Market,")
+    if secs:
+        if nf_up:
+            L.append(f"Gains Were Led By {secs[0][0]} And {secs[1][0]}, While "
+                     f"{secs[-1][0]} And {secs[-2][0]} Lagged.")
+        else:
+            L.append(f"Losses Were Led By {secs[-1][0]} And {secs[-2][0]}, While "
+                     f"{secs[0][0]} And {secs[1][0]} Held Up.")
+    flt = fetch_fiidii_latest()
+    if flt:
+        fii, dii, _ = flt
+        L.append(f"Institutional Flows Stayed In Focus, With FIIs Net "
+                 f"{'Buying' if fii >= 0 else 'Selling'} And DIIs Net "
+                 f"{'Buying' if dii >= 0 else 'Selling'} In The Cash Market.")
+
+    # sector lines
+    if secs:
+        up_secs = [s for s in secs if s[1] > 0]
+        dn_secs = [s for s in secs if s[1] < 0]
+        if len(up_secs) >= 3:
+            L.append(f"{up_secs[0][0]} Led The Sectors, Up {abs(up_secs[0][1]):.2f}%, With "
+                     f"{up_secs[1][0]} Up {abs(up_secs[1][1]):.2f}% And {up_secs[2][0]} Also Higher.")
+        elif up_secs:
+            L.append(f"{up_secs[0][0]} Led The Sectors, Up {abs(up_secs[0][1]):.2f}%.")
+        if len(dn_secs) >= 3:
+            L.append(f"{dn_secs[-1][0]}, {dn_secs[-2][0]} And {dn_secs[-3][0]} Ended Lower.")
+        elif dn_secs:
+            L.append(f"{', '.join(s[0] for s in dn_secs)} Ended Lower.")
     else:
         missing.append("Sector moves")
 
-    L += [random.choice(SIGNOFFS), DISCLAIMER, "#MultibaggerPostMarket"]
+    # stocks in focus
+    g, lo = _movers("gainers"), _movers("loosers")
+    if g:
+        L.append("Stocks In Focus,")
+        L.append(", ".join(stock_label(s) for s, _ in g[:4]) + " Were Among The Top Gainers.")
+        if lo:
+            L.append(", ".join(stock_label(s) for s, _ in lo[:4]) + " Were Among The Laggards.")
+    else:
+        missing.append("Top gainers/losers")
+
+    # broader market
+    mid = idx.get("NIFTY MIDCAP 100") or idx.get("NIFTY MIDCAP 50")
+    small = idx.get("NIFTY SMLCAP 100") or idx.get("NIFTY SMALLCAP 100")
+    if mid and small:
+        L.append("Broader Market,")
+        mp, spc = mid["percentChange"], small["percentChange"]
+        if mp >= 0 and spc >= 0:
+            better = "Smallcaps" if spc >= mp else "Midcaps"
+            L.append(f"Midcaps And Smallcaps Both Ended Higher, With {better} Doing Better.")
+        elif mp < 0 and spc < 0:
+            L.append("Midcaps And Smallcaps Both Ended Lower.")
+        else:
+            L.append(f"Midcaps {'Rose' if mp >= 0 else 'Fell'} While Smallcaps "
+                     f"{'Rose' if spc >= 0 else 'Fell'}.")
+
+    # advance / decline among Nifty 50
+    adv = len([x for x in g if x[1] > 0])
+    decl = len([x for x in lo if x[1] < 0])
+    if adv + decl >= 30:
+        if nf_up:
+            L.append(f"Among Nifty 50 Stocks, {adv} Advanced And {decl} Declined.")
+        else:
+            L.append(f"Among Nifty 50 Stocks, {decl} Declined And {adv} Advanced.")
+
+    # levels
+    if nifty:
+        lv = nifty_levels(nifty["last"])
+        L.append(f"Levels To Watch For {next_weekday_name(d)},")
+        L.append(f"Support, Around {inr(lv['s1'], 0)}, Then {inr(lv['s2'], 0)}.")
+        L.append(f"Resistance, Around {inr(lv['r1'], 0)}, Then {inr(lv['r2'], 0)}.")
+
+    c1, c2 = pick_two(POST_CLOSERS, d)
+    L.append(f"{c1} {EMO['strength']}")
+    L.append(f"{c2} {EMO['close']}")
     return finish(L), missing
 
 
@@ -549,11 +845,11 @@ def build_fiidii(f, persist=True):
                      "last_date": tdate, "days": days})
 
     if fii >= 0 and dii >= 0:
-        head = f"Both FIIs And DIIs Were Net Buyers Today {EMO['up']}"
+        head = f"Both FIIs And DIIs Were Net Buyers Today {EMO['together']}"
     elif fii < 0 and dii < 0:
         head = f"Both FIIs And DIIs Were Net Sellers Today {EMO['down']}"
     elif fii < 0 <= dii:
-        head = f"FIIs Sold While DIIs Stepped In Today {EMO['mixed']}"
+        head = f"FIIs Sold While DIIs Stepped In Today {EMO['strength']}"
     else:
         head = f"FIIs Bought While DIIs Booked Profits Today {EMO['mixed']}"
 
@@ -571,7 +867,7 @@ def build_fiidii(f, persist=True):
 
     L = [
         "#MultibaggerMarketPulse #FIIDIIData",
-        f"{EMO['title']} FII DII Data, {ordinal(d.day)} {month} {d.year}",
+        f"{EMO['money']} FII DII Data, {ordinal(d.day)} {month} {d.year}",
         head,
         line("FIIs", fii, prior_fii),
         line("DIIs", dii, prior_dii),

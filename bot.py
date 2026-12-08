@@ -121,6 +121,58 @@ SIGNOFFS = [
     "Steady Hands, Clear Levels, Measured Risk.",
 ]
 
+# FII/DII post emojis. Swap these for the set Veer sends (5-6 emojis); the post
+# uses: title, headline when both buy, when both sell, when mixed, closing line.
+EMO = {
+    "title": "\U0001F4CA",   # 📊
+    "up": "\U0001F4C8",      # 📈
+    "down": "\U0001F4C9",    # 📉
+    "mixed": "⚖️",  # ⚖️
+    "close": "❗",       # ❗
+}
+
+# Closing lines for the FII/DII post, rotated daily (no risk talk, never repeat
+# the same one two days running).
+FIIDII_CLOSERS = [
+    "When Foreign And Domestic Money Walk In Together, The Market Takes Notice",
+    "Follow The Flows, Then Trade Your Own Plan",
+    "Smart Money Leaves Footprints, Read Them Well",
+    "Liquidity Moves First, And Price Tends To Follow",
+    "The Tape Tells A Story, Listen To Who Is Buying",
+    "Numbers Rarely Shout, They Reward Those Who Read Them",
+    "Every Flow Is A Clue, Patience Turns It Into Conviction",
+    "Watch Where The Big Hands Go, Not Where The Noise Points",
+    "Conviction Is Built Quietly, One Session At A Time",
+    "The Market Rewards The Student Before The Gambler",
+]
+
+
+def ordinal(n):
+    if 10 <= n % 100 <= 20:
+        suf = "th"
+    else:
+        suf = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suf}"
+
+
+STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "state", "fiidii.json")
+
+
+def _load_state():
+    try:
+        with open(STATE_FILE) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {"month": "", "mtd_fii": 0.0, "mtd_dii": 0.0,
+                "last_date": "", "days": {}}
+
+
+def _save_state(s):
+    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+    with open(STATE_FILE, "w") as fh:
+        json.dump(s, fh, indent=2, sort_keys=True)
+
 
 # ---------------------------------------------------------------- data
 
@@ -451,26 +503,84 @@ def fetch_fiidii():
     return out
 
 
-def build_fiidii(f):
-    def stance(x):
-        return "Net Buyers" if x >= 0 else "Net Sellers"
-    combined = f["FII"] + f["DII"]
-    L = [date_line("Market Pulse, FII And DII Flows"), "",
-         f"FIIs Were {stance(f['FII'])} At ₹{inr(abs(f['FII']))} Crore.",
-         f"FII Gross: Bought ₹{inr(f['FII_buy'])} Crore, Sold ₹{inr(f['FII_sell'])} Crore.",
-         f"DIIs Were {stance(f['DII'])} At ₹{inr(abs(f['DII']))} Crore.",
-         f"DII Gross: Bought ₹{inr(f['DII_buy'])} Crore, Sold ₹{inr(f['DII_sell'])} Crore.",
-         f"Combined Institutional Flow Was A Net {'Inflow' if combined >= 0 else 'Outflow'} Of \u20b9{inr(abs(combined))} Crore."]
-    if f["FII"] < 0 < f["DII"]:
-        L.append("Domestic Institutions Absorbed Foreign Selling, A Familiar Pattern Worth Noting.")
-    elif f["FII"] > 0 > f["DII"]:
-        L.append("Foreign Money Led The Day While Domestic Institutions Booked Gains.")
-    elif f["FII"] > 0 and f["DII"] > 0:
-        L.append("Both Camps Bought Together, A Constructive Signal For Sentiment.")
+def _flow_clause(today_net, prior_nets, month_name):
+    """One short, always-accurate clause about today's flow, from month history.
+    prior_nets is this month's earlier daily nets, oldest to newest."""
+    buying = today_net >= 0
+    same_dir = [n for n in prior_nets if (n >= 0) == buying]
+    if prior_nets and (not same_dir or abs(today_net) >= max(abs(n) for n in same_dir)):
+        return (f"Their Biggest Single-Day Buying Of {month_name} So Far" if buying
+                else f"Their Heaviest Single-Day Selling Of {month_name} So Far")
+    if prior_nets:
+        if (prior_nets[-1] >= 0) != buying:
+            return ("Returning To The Buy Side After Selling" if buying
+                    else "Reversing To The Sell Side After Buying")
+        return "Staying On The Buy Side" if buying else "Staying On The Sell Side"
+    return ""
+
+
+def build_fiidii(f, persist=True):
+    fii, dii = f["FII"], f["DII"]
+    combined = fii + dii
+    d = now()
+    month = d.strftime("%B")
+
+    # Month-to-date, carried in a committed state file (seeded once from the
+    # last known cumulative). Idempotent per date, so re-runs never double-count.
+    s = _load_state()
+    ym = d.strftime("%Y-%m")
+    tdate = d.date().isoformat()
+    same_month = s.get("month") == ym
+    prior_days = s.get("days", {}) if same_month else {}
+    prior_fii = [prior_days[k]["fii"] for k in sorted(prior_days)]
+    prior_dii = [prior_days[k]["dii"] for k in sorted(prior_days)]
+    already = same_month and s.get("last_date", "") >= tdate
+    if not same_month:
+        mtd_fii, mtd_dii = fii, dii
+    elif already:
+        mtd_fii, mtd_dii = s.get("mtd_fii", 0.0), s.get("mtd_dii", 0.0)
     else:
-        L.append("Both Camps Leaned To The Sell Side, A Day For Caution And Patience.")
-    L += ["Figures Are Provisional, As Published By NSE.",
-          random.choice(SIGNOFFS), DISCLAIMER, "#MultibaggerMarketPulse"]
+        mtd_fii = s.get("mtd_fii", 0.0) + fii
+        mtd_dii = s.get("mtd_dii", 0.0) + dii
+    if persist and not already:
+        days = dict(prior_days)
+        days[tdate] = {"fii": fii, "dii": dii}
+        _save_state({"month": ym, "mtd_fii": mtd_fii, "mtd_dii": mtd_dii,
+                     "last_date": tdate, "days": days})
+
+    if fii >= 0 and dii >= 0:
+        head = f"Both FIIs And DIIs Were Net Buyers Today {EMO['up']}"
+    elif fii < 0 and dii < 0:
+        head = f"Both FIIs And DIIs Were Net Sellers Today {EMO['down']}"
+    elif fii < 0 <= dii:
+        head = f"FIIs Sold While DIIs Stepped In Today {EMO['mixed']}"
+    else:
+        head = f"FIIs Bought While DIIs Booked Profits Today {EMO['mixed']}"
+
+    def line(name, net, prior):
+        verb = "Bought" if net >= 0 else "Sold"
+        clause = _flow_clause(net, prior, month)
+        tail = f", {clause}" if clause else ""
+        return f"{name} Net {verb} \u20b9{inr(round(abs(net)), 0)} Cr{tail}."
+
+    def mtd_line(label, v):
+        return f"{label} Net, {'+' if v >= 0 else '-'}\u20b9{inr(round(abs(v)), 0)} Cr."
+
+    stance = "Buyers" if combined >= 0 else "Sellers"
+    closer = FIIDII_CLOSERS[d.timetuple().tm_yday % len(FIIDII_CLOSERS)]
+
+    L = [
+        "#MultibaggerMarketPulse #FIIDIIData",
+        f"{EMO['title']} FII DII Data, {ordinal(d.day)} {month} {d.year}",
+        head,
+        line("FIIs", fii, prior_fii),
+        line("DIIs", dii, prior_dii),
+        f"Combined, Institutions Were Net {stance} Of About \u20b9{inr(round(abs(combined)), 0)} Cr.",
+        f"{month} So Far,",
+        mtd_line("FII", mtd_fii),
+        mtd_line("DII", mtd_dii),
+        f"{closer} {EMO['close']}",
+    ]
     return finish(L)
 
 
@@ -599,7 +709,7 @@ def main():
                 tg("sendMessage", chat_id=ADMIN,
                    text="FII/DII Data Was Not Published By NSE By 8:00 PM, So Nothing Was Posted.")
             return
-        text, missing = build_fiidii(f), []
+        text, missing = build_fiidii(f, persist=not DRY), []
         # data arriving late: post as soon as it is ready instead of at 7:30
         if now() > at(SLOTS[slot][0]):
             SLOTS[slot] = ((now().hour, now().minute), SLOTS[slot][1])

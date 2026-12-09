@@ -35,6 +35,13 @@ SLOTS = {
     "fiidii": ((19, 30), (20, 30)),
 }
 FIIDII_DEADLINE = (20, 0)
+# Minutes before a slot's post time that a run may legitimately start. A run
+# that fires earlier than this (e.g. a badly delayed/early GitHub cron) exits
+# at once instead of sleeping for hours and hitting the job timeout.
+EARLY_GUARD_MIN = 30
+# How long, in minutes, an approval-mode draft keeps its Approve button live,
+# measured from when the draft is sent (not a fixed clock time).
+APPROVAL_WINDOW_MIN = 45
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
@@ -913,7 +920,14 @@ def wait_until(t):
 
 
 def publish(text, slot):
-    wait_until(at(SLOTS[slot][0]))
+    # Timing is owned by the scheduler that dispatches this run at the right
+    # moment, so post straight away. We only hold back the last few minutes if
+    # we started slightly before the post time, never hours (which would risk
+    # the job timeout).
+    target = at(SLOTS[slot][0])
+    gap = (target - now()).total_seconds()
+    if 0 < gap <= EARLY_GUARD_MIN * 60:
+        wait_until(target)
     res = tg("sendMessage", chat_id=CHANNEL, text=text, disable_web_page_preview=True)
     log("posted" if res else "POST FAILED")
     if ADMIN:
@@ -931,7 +945,11 @@ def approval_flow(text, slot, missing):
     ups = tg("getUpdates", offset=-1, timeout=0) or []
     offset = ups[-1]["update_id"] + 1 if ups else 0
 
-    post_at, cutoff = at(SLOTS[slot][0]), at(SLOTS[slot][1])
+    post_at = at(SLOTS[slot][0])
+    # Keep the Approve button live for a generous window from right now, so a
+    # late-started run still gives Veer real time to approve (a fixed clock
+    # cutoff could leave only a minute or two).
+    cutoff = now() + dt.timedelta(minutes=APPROVAL_WINDOW_MIN)
     note = f"Draft For {post_at.strftime('%I:%M %p')} IST. Approve To Post"
     if missing:
         note += f". Could Not Fetch: {', '.join(missing)}"
@@ -971,6 +989,7 @@ def approval_flow(text, slot, missing):
                          disable_web_page_preview=True)
                 if new:
                     draft_id = new["message_id"]
+                    cutoff = now() + dt.timedelta(minutes=APPROVAL_WINDOW_MIN)
                     tg("sendMessage", chat_id=ADMIN, text="Edited Draft Above, Approve To Post.")
     tg("editMessageReplyMarkup", chat_id=ADMIN, message_id=draft_id,
        reply_markup={"inline_keyboard": []})
@@ -987,10 +1006,22 @@ def main():
         log("not a trading day, exiting")
         return
 
+    # Guard against a run that fires far too early (a mistimed cron/dispatch):
+    # bail out at once rather than sleeping/polling for hours and tripping the
+    # job timeout. fiidii is allowed to start from its own earliest window.
+    target = at(SLOTS[slot][0])
+    earliest = target - dt.timedelta(minutes=EARLY_GUARD_MIN)
+    if not FORCE and now() < earliest:
+        log("too early for", slot, "- exiting; expected around",
+            target.strftime("%H:%M"))
+        return
+
     if slot == "premarket":
         text, missing = build_premarket()
     elif slot == "postmarket":
-        wait_until(at((15, 40)))  # let closing data settle
+        settle = at((15, 40))  # let closing data settle
+        if 0 < (settle - now()).total_seconds() <= EARLY_GUARD_MIN * 60:
+            wait_until(settle)
         text, missing = build_postmarket()
     else:
         f = None

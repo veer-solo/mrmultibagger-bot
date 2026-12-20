@@ -11,6 +11,7 @@ Env:
   DRY_RUN         "true" prints the post and sends nothing
 """
 import datetime as dt
+import html
 import json
 import os
 import random
@@ -919,6 +920,18 @@ def wait_until(t):
         time.sleep(s)
 
 
+def bold_html(text):
+    """Return the post with the whole body bold for Telegram, leaving the
+    first line (the hashtags) in normal font. Sent with parse_mode=HTML, so
+    &, < and > in the text are escaped first. Veer's standing rule, 2026-12-20.
+    """
+    esc = html.escape(text, quote=False)  # escapes & < > only
+    head, sep, body = esc.partition("\n\n")  # first line = hashtags
+    if sep:
+        return head + sep + "<b>" + body + "</b>"
+    return "<b>" + esc + "</b>"
+
+
 def publish(text, slot):
     # Timing is owned by the scheduler that dispatches this run at the right
     # moment, so post straight away. We only hold back the last few minutes if
@@ -928,7 +941,8 @@ def publish(text, slot):
     gap = (target - now()).total_seconds()
     if 0 < gap <= EARLY_GUARD_MIN * 60:
         wait_until(target)
-    res = tg("sendMessage", chat_id=CHANNEL, text=text, disable_web_page_preview=True)
+    res = tg("sendMessage", chat_id=CHANNEL, text=bold_html(text),
+             parse_mode="HTML", disable_web_page_preview=True)
     log("posted" if res else "POST FAILED")
     if ADMIN:
         tg("sendMessage", chat_id=ADMIN,
@@ -956,8 +970,8 @@ def approval_flow(text, slot, missing):
     note += ". Reply To This Message With Edited Text To Replace It."
     kb = {"inline_keyboard": [[{"text": "Approve", "callback_data": "ok"},
                                {"text": "Skip", "callback_data": "skip"}]]}
-    msg = tg("sendMessage", chat_id=ADMIN, text=text, reply_markup=kb,
-             disable_web_page_preview=True)
+    msg = tg("sendMessage", chat_id=ADMIN, text=bold_html(text), reply_markup=kb,
+             parse_mode="HTML", disable_web_page_preview=True)
     tg("sendMessage", chat_id=ADMIN, text=note)
     if not msg:
         return False
@@ -985,7 +999,8 @@ def approval_flow(text, slot, missing):
                 text = m["text"]
                 tg("editMessageReplyMarkup", chat_id=ADMIN, message_id=draft_id,
                    reply_markup={"inline_keyboard": []})
-                new = tg("sendMessage", chat_id=ADMIN, text=text, reply_markup=kb,
+                new = tg("sendMessage", chat_id=ADMIN, text=bold_html(text),
+                         reply_markup=kb, parse_mode="HTML",
                          disable_web_page_preview=True)
                 if new:
                     draft_id = new["message_id"]

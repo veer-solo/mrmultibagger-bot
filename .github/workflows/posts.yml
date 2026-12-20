@@ -41,7 +41,10 @@ jobs:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
           CHANNEL: ${{ vars.CHANNEL || '@mrmultibagger' }}
-          AUTO_POST: ${{ vars.AUTO_POST || 'false' }}
+          # Veer approved fully automatic posting from 2026-12-21: real runs
+          # publish straight to the channel, no Approve tap. Set to 'false' to
+          # return to approval mode.
+          AUTO_POST: "true"
           FORCE_RUN: ${{ inputs.force || 'false' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
         run: python bot.py "${{ inputs.slot }}"

@@ -31,7 +31,7 @@ DRY = os.environ.get("DRY_RUN", "").lower() == "true"
 
 # post time and last moment an approved draft may still go out (IST)
 SLOTS = {
-    "premarket": ((8, 30), (9, 10)),
+    "premarket": ((9, 0), (9, 40)),
     "postmarket": ((16, 0), (17, 0)),
     "fiidii": ((19, 30), (20, 30)),
 }
